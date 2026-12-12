@@ -15,18 +15,29 @@ class MSQueueWithConstantTimeRemove<E> : QueueWithRemove<E> {
     }
 
     override fun enqueue(element: E) {
-        // TODO: When adding a new node, check whether
-        // TODO: the previous tail is logically removed.
-        // TODO: If so, remove it physically from the linked list.
-        TODO("Implement me!")
+        while (true) {
+            val curTail = tail.get()
+            val node = Node(element = element, prev = curTail)
+            if (curTail.next.compareAndSet(null, node)) {
+                tail.compareAndSet(curTail, node)
+                // old tail may have been removed while it was the tail
+                if (curTail.extractedOrRemoved) curTail.removePhysically()
+                return
+            }
+            tail.compareAndSet(curTail, curTail.next.get())
+        }
     }
 
     override fun dequeue(): E? {
-        // TODO: After moving the `head` pointer forward,
-        // TODO: mark the node that contains the extracting
-        // TODO: element as "extracted or removed", restarting
-        // TODO: the operation if this node has already been removed.
-        TODO("Implement me!")
+        while (true) {
+            val curHead = head.get()
+            val next = curHead.next.get() ?: return null
+            if (head.compareAndSet(curHead, next)) {
+                // null prev before marking: extracted nodes always have prev == null
+                next.prev.set(null)
+                if (next.markExtractedOrRemoved()) return next.element
+            }
+        }
     }
 
     override fun remove(element: E): Boolean {
@@ -84,10 +95,6 @@ class MSQueueWithConstantTimeRemove<E> : QueueWithRemove<E> {
         val next = AtomicReference<Node<E>?>(null)
         val prev = AtomicReference(prev)
 
-        /**
-         * TODO: Both [dequeue] and [remove] should mark
-         * TODO: nodes as "extracted or removed".
-         */
         private val _extractedOrRemoved = AtomicBoolean(false)
         val extractedOrRemoved
             get() =
@@ -103,21 +110,21 @@ class MSQueueWithConstantTimeRemove<E> : QueueWithRemove<E> {
          * removed by [remove] or extracted by [dequeue].
          */
         fun remove(): Boolean {
-            // TODO: As in the previous task, the removal procedure is split into two phases.
-            // TODO: First, you need to mark the node as "extracted or removed".
-            // TODO: On success, this node is logically removed, and the
-            // TODO: operation should return `true` at the end.
-            // TODO: In the second phase, the node should be removed
-            // TODO: physically, updating the `next` field of the previous
-            // TODO: node to `this.next.value`.
-            // TODO: In this task, you have to maintain the `prev` pointer,
-            // TODO: which references the previous node. Thus, the `remove()`
-            // TODO: complexity becomes O(1) under no contention.
-            // TODO: Do not remove physical head and tail of the linked list;
-            // TODO: it is totally fine to have a bounded number of removed nodes
-            // TODO: in the linked list, especially when it significantly simplifies
-            // TODO: the algorithm.
-            TODO("Implement me!")
+            val removed = markExtractedOrRemoved()
+            if (removed) removePhysically()
+            return removed
+        }
+
+        fun removePhysically() {
+            val curNext = next.get() ?: return // tail
+            // next has to be read before prev: if we became head meanwhile,
+            // dequeue sees non-null next, moves past us and fixes curNext.prev
+            val curPrev = prev.get() ?: return // head
+            curPrev.next.set(curNext)
+            curNext.prev.getAndUpdate { if (it == null) null else curPrev } // null = it's head now
+            // neighbours could be removed concurrently and we might have linked them back
+            if (curPrev.extractedOrRemoved) curPrev.removePhysically()
+            if (curNext.extractedOrRemoved) curNext.removePhysically()
         }
     }
 }

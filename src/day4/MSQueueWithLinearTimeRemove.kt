@@ -16,18 +16,27 @@ class MSQueueWithLinearTimeRemove<E> : QueueWithRemove<E> {
     }
 
     override fun enqueue(element: E) {
-        // TODO: When adding a new node, check whether
-        // TODO: the previous tail is logically removed.
-        // TODO: If so, remove it physically from the linked list.
-        TODO("Implement me!")
+        val node = Node(element)
+        while (true) {
+            val curTail = tail.get()
+            if (curTail.next.compareAndSet(null, node)) {
+                tail.compareAndSet(curTail, node)
+                // old tail may have been removed while it was the tail
+                if (curTail.extractedOrRemoved) curTail.removePhysically()
+                return
+            }
+            tail.compareAndSet(curTail, curTail.next.get())
+        }
     }
 
     override fun dequeue(): E? {
-        // TODO: After moving the `head` pointer forward,
-        // TODO: mark the node that contains the extracting
-        // TODO: element as "extracted or removed", restarting
-        // TODO: the operation if this node has already been removed.
-        TODO("Implement me!")
+        while (true) {
+            val curHead = head.get()
+            val next = curHead.next.get() ?: return null
+            if (head.compareAndSet(curHead, next) && next.markExtractedOrRemoved()) {
+                return next.element
+            }
+        }
     }
 
     override fun remove(element: E): Boolean {
@@ -63,16 +72,12 @@ class MSQueueWithLinearTimeRemove<E> : QueueWithRemove<E> {
         }
     }
 
-    // TODO: Node is an inner class for accessing `head` in `remove()`
+    // inner, so remove() can access head
     private inner class Node(
         var element: E?
     ) {
         val next = AtomicReference<Node?>(null)
 
-        /**
-         * TODO: Both [dequeue] and [remove] should mark
-         * TODO: nodes as "extracted or removed".
-         */
         private val _extractedOrRemoved = AtomicBoolean(false)
         val extractedOrRemoved
             get() =
@@ -88,17 +93,31 @@ class MSQueueWithLinearTimeRemove<E> : QueueWithRemove<E> {
          * removed by [remove] or extracted by [dequeue].
          */
         fun remove(): Boolean {
-            // TODO: The removal procedure is split into two phases.
-            // TODO: First, you need to mark the node as "extracted or removed".
-            // TODO: On success, this node is logically removed, and the
-            // TODO: operation should return `true` at the end.
-            // TODO: In the second phase, the node should be removed
-            // TODO: physically, updating the `next` field of the previous
-            // TODO: node to `this.next.value`.
-            // TODO: Do not remove `head` and `tail` physically to make
-            // TODO: the algorithm simpler. In case a tail node is logically removed,
-            // TODO: it will be removed physically by `enqueue(..)`.
-            TODO("Implement me!")
+            val removed = markExtractedOrRemoved()
+            if (removed) removePhysically()
+            return removed
+        }
+
+        fun removePhysically() {
+            // keep going until the node is unreachable (or it's head/tail),
+            // prev itself might get unlinked concurrently
+            while (true) {
+                val curNext = next.get() ?: return
+                val prev = findPrev() ?: return
+                if (prev.next.compareAndSet(this, curNext) && curNext.extractedOrRemoved) {
+                    // we could have linked back an already removed node
+                    curNext.removePhysically()
+                }
+            }
+        }
+
+        private fun findPrev(): Node? {
+            var node = head.get()
+            while (true) {
+                val nodeNext = node.next.get() ?: return null
+                if (nodeNext === this) return node
+                node = nodeNext
+            }
         }
     }
 }
